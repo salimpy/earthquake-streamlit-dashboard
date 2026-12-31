@@ -34,19 +34,53 @@ def load_data():
             text("SELECT * FROM public.earthquakes_summary ORDER BY total_events DESC"),
             conn,
         )
-    return df_clean, df_summary
+        df_depth_summary = pd.read_sql(
+            text("SELECT * FROM public.earthquakes_depth_summary ORDER BY total_events DESC"),
+            conn,
+        )
+    return df_clean, df_summary, df_depth_summary
 
 if st.button("🔄 Refresh Data from Supabase"):
     st.cache_data.clear()
 
-df_clean, df_summary = load_data()
+df_clean, df_summary, df_depth_summary = load_data()
+
+# Pastikan baris lama dari run sebelumnya tetap punya kategori
+if len(df_clean) > 0:
+    fallback_mag = pd.cut(
+        df_clean["magnitude"],
+        bins=[-float("inf"), 3.0, 4.0, 5.0, float("inf")],
+        labels=["Minor", "Light", "Moderate", "Strong"],
+        right=False,
+    ).astype(str)
+    df_clean["magnitude_category"] = df_clean["magnitude_category"].fillna(fallback_mag)
+
+    fallback_depth = pd.cut(
+        df_clean["depth_km"],
+        bins=[-float("inf"), 70.0, 300.0, float("inf")],
+        labels=["Shallow", "Intermediate", "Deep"],
+        right=False,
+    ).astype(str)
+    df_clean["depth_category"] = df_clean["depth_category"].fillna(fallback_depth)
 
 # Filter sidebar
 st.sidebar.header("Filter Data")
 min_mag = st.sidebar.slider("Minimum Magnitude", 0.0, 8.0, 2.0, 0.5)
+
+mag_options = ["Minor", "Light", "Moderate", "Strong"]
+selected_mag_cats = st.sidebar.multiselect(
+    "Magnitude Category",
+    options=mag_options,
+    default=mag_options,
+)
+
 search_place = st.sidebar.text_input("Search Location (e.g., Alaska, Japan)")
 
-filtered = df_clean[df_clean["magnitude"] >= min_mag].copy()
+filtered = df_clean[
+    (df_clean["magnitude"] >= min_mag)
+    & (df_clean["magnitude_category"].isin(selected_mag_cats))
+].copy()
+
 if search_place:
     filtered = filtered[filtered["place"].str.contains(search_place, case=False, na=False)]
 
@@ -57,9 +91,9 @@ c2.metric("Average Magnitude", f"{filtered['magnitude'].mean():.2f}" if len(filt
 c3.metric("Max Magnitude", f"{filtered['magnitude'].max():.2f}" if len(filtered) else "0.00")
 c4.metric("Tsunami Alerts", int(filtered["tsunami"].fillna(0).sum()) if len(filtered) else 0)
 
-# Grafik & Peta
-col_left, col_right = st.columns([1, 1.3])
-with col_left:
+# Grafik Magnitudo & Distribusi Kedalaman
+col_mag, col_depth = st.columns(2)
+with col_mag:
     st.subheader("Events by Magnitude Category")
     fig_bar = px.bar(
         df_summary,
@@ -70,10 +104,22 @@ with col_left:
     )
     st.plotly_chart(fig_bar, use_container_width=True)
 
-with col_right:
-    st.subheader("Earthquake Epicenter Map")
-    if len(filtered) > 0:
-        st.map(filtered.rename(columns={"latitude": "lat", "longitude": "lon"}))
+with col_depth:
+    st.subheader("Events by Depth Category")
+    fig_depth = px.bar(
+        df_depth_summary,
+        x="depth_category",
+        y="total_events",
+        color="depth_category",
+        text="total_events",
+        hover_data=["average_magnitude", "average_depth_km"],
+    )
+    st.plotly_chart(fig_depth, use_container_width=True)
+
+# Peta & Tabel
+st.subheader("Earthquake Epicenter Map")
+if len(filtered) > 0:
+    st.map(filtered.rename(columns={"latitude": "lat", "longitude": "lon"}))
 
 st.subheader("Cleaned Earthquake Records")
 st.dataframe(filtered, use_container_width=True)
